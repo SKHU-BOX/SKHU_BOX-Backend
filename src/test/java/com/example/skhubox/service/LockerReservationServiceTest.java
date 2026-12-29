@@ -21,6 +21,7 @@ import com.example.skhubox.repository.UserRepository;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -173,6 +174,52 @@ class LockerReservationServiceTest {
 
         assertFalse(lockerReservationRepository.existsByLocker_IdAndStatus(oldLocker.getId(), ReservationStatus.ACTIVE));
         assertTrue(lockerReservationRepository.existsByLocker_IdAndStatus(newLocker.getId(), ReservationStatus.ACTIVE));
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("같은 사물함에 100명이 동시에 요청해도 1명만 성공해야 한다")
+    void reserveLocker_concurrent100_onlyOneSuccess() throws InterruptedException {
+        int threadCount = 100;
+        List<User> users = new ArrayList<>();
+        for (int i = 0; i < threadCount; i++) {
+            String no = String.format("2030%05d", i);
+            users.add(userRepository.save(
+                    new User(no, "사용자" + i, no + "@office.skhu.ac.kr", "미래융합학부", "1234")));
+        }
+        Locker locker = lockerRepository.save(new Locker("이천환기념관", 1, "남자화장실 옆", "A-108"));
+
+        ExecutorService pool = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch ready = new CountDownLatch(threadCount);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threadCount);
+        java.util.Queue<Long> successes = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        java.util.Queue<String> failures = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        for (User user : users) {
+            pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    successes.add(lockerReservationService
+                            .reserveLocker(user.getStudentNumber(), locker.getId()).getReservationId());
+                } catch (Exception e) {
+                    failures.add(e.getClass().getSimpleName() + ": " + e.getMessage());
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+
+        ready.await();
+        start.countDown();
+        done.await();
+        pool.shutdown();
+
+        System.out.println("[100] success=" + successes.size() + " fail=" + failures.stream()
+                .collect(java.util.stream.Collectors.groupingBy(f -> f, java.util.stream.Collectors.counting())));
+        assertEquals(1, successes.size());
+        assertEquals(threadCount - 1, failures.size());
+        assertEquals(1, lockerReservationRepository.countByLocker_IdAndStatus(locker.getId(), ReservationStatus.ACTIVE));
     }
 
     @Test
